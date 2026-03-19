@@ -1,0 +1,9 @@
+{
+  "name": "text_stats",
+  "description": "Analyze a text file in the workspace and return statistics: line count, word count, character count, most frequent words, average line length. Input: filename relative to workspace (e.g. 'hello.txt').",
+  "entry": "run.py",
+  "network": false,
+  "timeout_ms": 10000,
+  "memory_mb": 32,
+  "max_pids": 4
+}

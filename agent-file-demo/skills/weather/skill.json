@@ -1,0 +1,9 @@
+{
+  "name": "weather",
+  "description": "Query current weather for a city. Input: city name (e.g. 'Beijing', '长沙'). Returns temperature, conditions, humidity, wind.",
+  "entry": "run.py",
+  "network": true,
+  "timeout_ms": 15000,
+  "memory_mb": 32,
+  "max_pids": 8
+}

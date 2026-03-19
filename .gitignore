@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+build/
+agent-file-demo/agent-workspace/
+agent-file-demo/tool_config.json
+agent-file-demo/test_write.txt
