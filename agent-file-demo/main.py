@@ -17,10 +17,11 @@ import json
 import os
 import re
 import sys
+import threading
 
 # ── 路径设置 ──
 DEMO_DIR = os.path.dirname(os.path.abspath(__file__))
-AGENT_ROOT = os.path.join(DEMO_DIR, "..", "..")
+AGENT_ROOT = os.path.realpath(os.path.join(DEMO_DIR, "..", ".."))
 CORTEX_ROOT = os.path.join(AGENT_ROOT, "Cortex")
 ENGRAM_ROOT = os.path.join(AGENT_ROOT, "Engram")
 sys.path.insert(0, os.path.join(CORTEX_ROOT, "build", "linux-gcc-debug", "python"))
@@ -43,6 +44,14 @@ TOOLS_PATH = os.path.join(DEMO_DIR, "tools")
 SKILLS_PATH = os.path.join(DEMO_DIR, "skills")
 FILE_TOOL_CMD = "/usr/bin/python3"
 FILE_TOOL_SCRIPT = "/tools/file_tool.py"  # 容器内路径
+
+# 启动时自动加载到 Engram storage 的目录（支持通配符后缀）
+PRELOAD_DIRS = [
+    os.path.join(AGENT_ROOT, "Cortex", "doc"),
+    os.path.join(AGENT_ROOT, "Engram", "doc"),
+    os.path.join(AGENT_ROOT, "Cell", "doc"),
+]
+PRELOAD_EXTENSIONS = {".md", ".txt", ".py", ".cpp", ".hpp", ".h", ".rst"}
 
 
 # ── 初始化 Cortex ──
@@ -80,6 +89,7 @@ def make_cell_config() -> cortex_py.CellConfig:
             .rootless(cortex_py.RootlessMode.Auto)
             .mount(WORKSPACE_PATH, "/workspace", False)   # rw
             .mount(TOOLS_PATH, "/tools", True)             # ro
+            .mount(AGENT_ROOT, "/tmp/projects", True)      # ro — 所有项目可读
             .working_dir("/workspace"))
 
 
@@ -115,9 +125,8 @@ class FileOpTool(BaseTool):
 class ListFilesTool(FileOpTool):
     name: str = "list_files"
     description: str = (
-        "List files in a directory inside the workspace. "
-        "Input: a directory path relative to workspace root (e.g. '.'), "
-        "or empty string for root. "
+        "List files in a directory inside the workspace or project sources. "
+        "Input: a directory path (e.g. '.', '/workspace', '/tmp/projects/Cell/doc'). "
         "Output: list of files and directories with sizes."
     )
 
@@ -129,8 +138,8 @@ class ListFilesTool(FileOpTool):
 class ReadFileTool(FileOpTool):
     name: str = "read_file"
     description: str = (
-        "Read the content of a file in the workspace. "
-        "Input: file path relative to workspace root (e.g. 'hello.txt'). "
+        "Read the content of a file in the workspace or project sources. "
+        "Input: file path (e.g. 'hello.txt' or '/tmp/projects/Cell/README.md'). "
         "Output: file content as text."
     )
 
@@ -511,8 +520,53 @@ SYSTEM_PROMPT = (
     "You also have a semantic memory (Engram storage): "
     "use storage_ingest to store documents for later retrieval, "
     "and storage_search to search stored documents by natural language query. "
-    "Use storage_search when the user asks about previously stored content."
+    "Use storage_search when the user asks about previously stored content. "
+    "IMPORTANT: All project source code is available read-only at /tmp/projects/. "
+    "For example: /tmp/projects/Cortex/doc/, /tmp/projects/Engram/, /tmp/projects/Cell/. "
+    "Use list_files and read_file with paths like '/tmp/projects/Cortex/doc' to browse them. "
+    "You can ingest project files into storage for semantic search."
 )
+
+
+def preload_storage(client: CortexClient, embedder):
+    """后台线程：扫描 PRELOAD_DIRS，将文档异步加载到 Engram storage"""
+    import hashlib
+
+    loaded, skipped = 0, 0
+    for dir_path in PRELOAD_DIRS:
+        if not os.path.isdir(dir_path):
+            continue
+        for root, _, files in os.walk(dir_path):
+            for fname in sorted(files):
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in PRELOAD_EXTENSIONS:
+                    continue
+                fpath = os.path.join(root, fname)
+                rel = os.path.relpath(fpath, AGENT_ROOT)
+                doc_id = hashlib.sha256(rel.encode()).hexdigest()[:16]
+
+                if client.runtime.storage_exists(doc_id):
+                    skipped += 1
+                    continue
+
+                try:
+                    with open(fpath, "r", errors="replace") as f:
+                        content = f.read()
+                except Exception:
+                    continue
+
+                if not content.strip():
+                    continue
+
+                vec = embedder.embed(content[:8000]).tolist()
+                client.runtime.storage_ingest_with_vector(
+                    "file-agent", doc_id, rel, content.encode("utf-8"), vec,
+                )
+                loaded += 1
+
+    if loaded or skipped:
+        client.runtime.storage_save()
+    print(f"\n    [Storage] Pre-load done: {loaded} new, {skipped} cached")
 
 
 def main():
@@ -540,6 +594,13 @@ def main():
     from engram.embedder import SentenceTransformerEmbedder
     embedder = SentenceTransformerEmbedder()
     print(f"    Model: {embedder.model_id} (dim={embedder.dimension})")
+
+    # 后台异步预加载文档到 Engram storage
+    print("\n[1.2] Pre-loading documents in background...")
+    preload_thread = threading.Thread(
+        target=preload_storage, args=(client, embedder), daemon=True
+    )
+    preload_thread.start()
 
     # 创建工具
     print("\n[2] Creating LangChain tools...")

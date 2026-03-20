@@ -7,23 +7,36 @@
     python3 /tools/file_tool.py write <path> <content>
     python3 /tools/file_tool.py append <path> <content>
 
-安全约束: 所有路径必须在 /workspace 下
+安全约束: 写操作限 /workspace，读操作允许 /workspace 和 /tmp/projects
 """
 import os
 import sys
 
 WORKSPACE = "/workspace"
+PROJECTS = "/tmp/projects"
+
+# 读操作允许的前缀
+READABLE_PREFIXES = (WORKSPACE, PROJECTS)
 
 
-def safe_path(path: str) -> str:
-    """确保路径在 /workspace 下，防止目录遍历"""
+def safe_path(path: str, *, write: bool = False) -> str:
+    """路径安全检查
+
+    write=False: 允许 /workspace 和 /tmp/projects（只读）
+    write=True:  仅允许 /workspace
+    """
     # 处理相对路径：相对于 /workspace
     if not path.startswith("/"):
         path = os.path.join(WORKSPACE, path)
     resolved = os.path.realpath(path)
-    if not resolved.startswith(WORKSPACE):
-        print(f"ERROR: path '{path}' is outside /workspace", file=sys.stderr)
-        sys.exit(1)
+    if write:
+        if not resolved.startswith(WORKSPACE):
+            print(f"ERROR: path '{path}' is outside /workspace", file=sys.stderr)
+            sys.exit(1)
+    else:
+        if not any(resolved.startswith(p) for p in READABLE_PREFIXES):
+            print(f"ERROR: path '{path}' is not readable", file=sys.stderr)
+            sys.exit(1)
     return resolved
 
 
@@ -55,7 +68,7 @@ def cmd_read(path: str) -> None:
 
 
 def cmd_write(path: str, content: str) -> None:
-    path = safe_path(path)
+    path = safe_path(path, write=True)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         f.write(content)
@@ -63,7 +76,7 @@ def cmd_write(path: str, content: str) -> None:
 
 
 def cmd_append(path: str, content: str) -> None:
-    path = safe_path(path)
+    path = safe_path(path, write=True)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a") as f:
         f.write(content)
