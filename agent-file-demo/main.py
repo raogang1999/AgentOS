@@ -20,9 +20,12 @@ import sys
 
 # ── 路径设置 ──
 DEMO_DIR = os.path.dirname(os.path.abspath(__file__))
-CORTEX_ROOT = os.path.join(DEMO_DIR, "..", "..", "Cortex")
+AGENT_ROOT = os.path.join(DEMO_DIR, "..", "..")
+CORTEX_ROOT = os.path.join(AGENT_ROOT, "Cortex")
+ENGRAM_ROOT = os.path.join(AGENT_ROOT, "Engram")
 sys.path.insert(0, os.path.join(CORTEX_ROOT, "build", "linux-gcc-debug", "python"))
 sys.path.insert(0, os.path.join(CORTEX_ROOT, "python"))
+sys.path.insert(0, os.path.join(ENGRAM_ROOT, "python"))
 
 import cortex_py
 from cortex.sdk import CortexClient
@@ -35,6 +38,7 @@ from langchain.agents import create_agent as create_react_agent
 
 # ── 路径常量 ──
 WORKSPACE_PATH = os.path.join(DEMO_DIR, "agent-workspace")
+STORAGE_PATH = os.path.join(DEMO_DIR, "agent-storage")
 TOOLS_PATH = os.path.join(DEMO_DIR, "tools")
 SKILLS_PATH = os.path.join(DEMO_DIR, "skills")
 FILE_TOOL_CMD = "/usr/bin/python3"
@@ -46,6 +50,13 @@ def init_cortex() -> CortexClient:
     cfg = cortex_py.RuntimeConfig()
     cfg.thread_pool_size = 2
     cfg.global_tool_limit = 4
+
+    # 配置 Engram 存储
+    scfg = cortex_py.StorageConfig()
+    scfg.data_dir = STORAGE_PATH
+    scfg.vector_dimension = 1024
+    cfg.storage_config = scfg
+
     client = CortexClient(cfg)
 
     # 注册 Agent
@@ -55,6 +66,7 @@ def init_cortex() -> CortexClient:
     # 注册工具
     client.register_tool("file_op", FILE_TOOL_CMD)
     client.grant("file-agent", "file_op")
+    client.runtime.grant_tool("file-agent", "storage")
 
     return client
 
@@ -403,6 +415,86 @@ def _make_skill_tool(
     return tool
 
 
+# ── Engram 存储工具 ──
+
+class StorageIngestTool(BaseTool):
+    """Ingest a file into Engram semantic storage"""
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    name: str = "storage_ingest"
+    description: str = (
+        "Store a document into semantic memory for later retrieval. "
+        "Input format: '<path>|||<content>' — file path and content separated by |||. "
+        "The content will be embedded and indexed for semantic search. "
+        "Example: 'notes/design.md|||# Design Doc\nThis module handles auth...'"
+    )
+    cortex_client: object = None
+    embedder: object = None
+
+    def _run(self, query: str) -> str:
+        if "|||" not in query:
+            return "ERROR: use format 'path|||content'"
+        path, content = query.split("|||", 1)
+        path = path.strip()
+        import hashlib
+        doc_id = hashlib.sha256(path.encode()).hexdigest()[:16]
+        vec = self.embedder.embed(content[:8000]).tolist()
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(
+                self.cortex_client.send(
+                    type="storage",
+                    agent_id="file-agent",
+                    action="ingest",
+                    id=doc_id,
+                    path=path,
+                    content=content.encode("utf-8"),
+                    embedding=vec,
+                )
+            )
+        finally:
+            loop.close()
+        return f"Stored '{path}' (id={doc_id}, {len(content)} chars)"
+
+
+class StorageSearchTool(BaseTool):
+    """Search Engram semantic storage by natural language"""
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    name: str = "storage_search"
+    description: str = (
+        "Search stored documents using a natural language query. "
+        "Input: a search query string (e.g. '认证相关的代码', 'database config'). "
+        "Returns the top matching documents with paths and relevance scores."
+    )
+    cortex_client: object = None
+    embedder: object = None
+
+    def _run(self, query: str) -> str:
+        query = query.strip()
+        if not query:
+            return "ERROR: empty search query"
+        vec = self.embedder.embed(query).tolist()
+        loop = asyncio.new_event_loop()
+        try:
+            result = loop.run_until_complete(
+                self.cortex_client.send(
+                    type="storage",
+                    agent_id="file-agent",
+                    action="query",
+                    query_vec=vec,
+                    k=5,
+                )
+            )
+        finally:
+            loop.close()
+        hits = result.get("hits", [])
+        if not hits:
+            return "No matching documents found."
+        lines = []
+        for h in hits:
+            lines.append(f"- [{h['score']:.3f}] {h['path']}: {h.get('summary', '')}")
+        return f"Found {len(hits)} results:\n" + "\n".join(lines)
+
+
 SYSTEM_PROMPT = (
     "You are a development agent operating in an isolated workspace container. "
     "You can list, read, create, modify files AND execute commands. "
@@ -415,7 +507,11 @@ SYSTEM_PROMPT = (
     "For example, use skill_weather to check weather instead of curl. "
     "You can chain commands with &&. "
     "Always list files first to understand the workspace. "
-    "After creating or modifying files, verify by reading them back."
+    "After creating or modifying files, verify by reading them back. "
+    "You also have a semantic memory (Engram storage): "
+    "use storage_ingest to store documents for later retrieval, "
+    "and storage_search to search stored documents by natural language query. "
+    "Use storage_search when the user asks about previously stored content."
 )
 
 
@@ -439,6 +535,12 @@ def main():
     print(f"    Tools mount: {TOOLS_PATH}")
     print(f"    CellConfig: {cell_config}")
 
+    # 初始化 Engram embedder（用于存储和搜索）
+    print("\n[1.1] Loading Engram embedder...")
+    from engram.embedder import SentenceTransformerEmbedder
+    embedder = SentenceTransformerEmbedder()
+    print(f"    Model: {embedder.model_id} (dim={embedder.dimension})")
+
     # 创建工具
     print("\n[2] Creating LangChain tools...")
     tool_kwargs = {"cortex_client": client, "cell_config": cell_config}
@@ -448,6 +550,8 @@ def main():
         WriteFileTool(**tool_kwargs),
         AppendFileTool(**tool_kwargs),
         RunCommandTool(**tool_kwargs),
+        StorageIngestTool(cortex_client=client, embedder=embedder),
+        StorageSearchTool(cortex_client=client, embedder=embedder),
     ]
 
     # 加载 Skills

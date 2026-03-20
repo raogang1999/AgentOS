@@ -5,5 +5,6 @@ __pycache__/
 .venv/
 build/
 agent-file-demo/agent-workspace/
+agent-file-demo/agent-storage/
 agent-file-demo/tool_config.json
 agent-file-demo/test_write.txt
