@@ -87,6 +87,8 @@ def make_cell_config() -> cortex_py.CellConfig:
             .max_pids(32)
             .seccomp(cortex_py.SeccompProfile.Permissive)
             .rootless(cortex_py.RootlessMode.Auto)
+            .env("LANG", "C.UTF-8")
+            .env("PYTHONIOENCODING", "utf-8")
             .mount(WORKSPACE_PATH, "/workspace", False)   # rw
             .mount(TOOLS_PATH, "/tools", True)             # ro
             .mount(AGENT_ROOT, "/tmp/projects", True)      # ro — 所有项目可读
@@ -118,8 +120,19 @@ class FileOpTool(BaseTool):
         finally:
             loop.close()
         if result["success"]:
-            return result["stdout"]
-        return f"[ERROR] exit={result['exit_code']}\n{result['stderr']}"
+            return self._sanitize(result["stdout"])
+        return self._sanitize(
+            f"[ERROR] exit={result['exit_code']}\n{result['stderr']}")
+
+    @staticmethod
+    def _sanitize(text: str) -> str:
+        """Replace surrogate characters that can't be encoded to UTF-8."""
+        try:
+            text.encode("utf-8")
+            return text
+        except UnicodeEncodeError:
+            return text.encode("utf-8", errors="surrogateescape").decode(
+                "utf-8", errors="replace")
 
 
 class ListFilesTool(FileOpTool):
@@ -305,7 +318,7 @@ class RunCommandTool(FileOpTool):
             output += f"\n[STDERR] {result['stderr']}"
         if not result["success"]:
             output += f"\n[EXIT CODE] {result['exit_code']}"
-        return output or "(no output)"
+        return self._sanitize(output) if output else "(no output)"
 
 
 # ── Skill 框架 ──
