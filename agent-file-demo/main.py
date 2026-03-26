@@ -8,8 +8,8 @@
     python3 main.py "列出工作区文件，然后创建一个 notes.txt 写入今天的日期"
 
 环境变量:
-    OPENAI_API_KEY  — LLM API key (默认使用内置 key)
-    OPENAI_BASE_URL — LLM API endpoint (默认 https://api.openai.com/v1)
+    OPENAI_API_KEY  — LLM API key (必须设置)
+    OPENAI_BASE_URL — LLM API endpoint (必须设置)
     OPENAI_MODEL    — 模型名 (默认 gpt-4o)
 """
 import asyncio
@@ -593,10 +593,8 @@ def preload_storage(client: CortexClient, embedder):
 
 def main():
     # LLM 配置
-    api_key = os.environ.get("OPENAI_API_KEY",
-                             "REDACTED_API_KEY")
-    base_url = os.environ.get("OPENAI_BASE_URL",
-                              "https://api.openai.com/v1")
+    api_key = os.environ["OPENAI_API_KEY"]
+    base_url = os.environ["OPENAI_BASE_URL"]
     model = os.environ.get("OPENAI_MODEL", "gpt-4o")
 
     print("=" * 60)

@@ -85,12 +85,12 @@ pip install -e .
 
 **3. LLM API 配置**
 
-在 `main.py` 顶部配置（或通过环境变量覆盖）：
+通过环境变量配置：
 
-```python
-OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "sk-...")
-OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
-OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o")
+```bash
+export OPENAI_API_KEY="your-api-key"
+export OPENAI_BASE_URL="https://api.openai.com/v1"
+export OPENAI_MODEL="gpt-4o"          # 可选，默认 gpt-4o
 ```
 
 支持任意 OpenAI 兼容 API（Ollama、vLLM、Azure 等），设置对应的 `BASE_URL` 和 `API_KEY` 即可。
