@@ -95,6 +95,25 @@ def make_cell_config() -> cortex_py.CellConfig:
             .working_dir("/workspace"))
 
 
+# ── UTF-8 安全 ──
+def _sanitize_str(text: str) -> str:
+    """Replace surrogate characters that can't be encoded to UTF-8."""
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("utf-8", errors="surrogateescape").decode(
+            "utf-8", errors="replace")
+
+
+def _sanitize_messages(messages: list) -> list:
+    """Ensure all message content is valid UTF-8 before sending to LLM."""
+    for msg in messages:
+        if hasattr(msg, "content") and isinstance(msg.content, str):
+            msg.content = _sanitize_str(msg.content)
+    return messages
+
+
 # ── 文件操作工具 ──
 class FileOpTool(BaseTool):
     """Base for file operation tools backed by Cortex containers"""
@@ -120,19 +139,9 @@ class FileOpTool(BaseTool):
         finally:
             loop.close()
         if result["success"]:
-            return self._sanitize(result["stdout"])
-        return self._sanitize(
+            return _sanitize_str(result["stdout"])
+        return _sanitize_str(
             f"[ERROR] exit={result['exit_code']}\n{result['stderr']}")
-
-    @staticmethod
-    def _sanitize(text: str) -> str:
-        """Replace surrogate characters that can't be encoded to UTF-8."""
-        try:
-            text.encode("utf-8")
-            return text
-        except UnicodeEncodeError:
-            return text.encode("utf-8", errors="surrogateescape").decode(
-                "utf-8", errors="replace")
 
 
 class ListFilesTool(FileOpTool):
@@ -318,7 +327,7 @@ class RunCommandTool(FileOpTool):
             output += f"\n[STDERR] {result['stderr']}"
         if not result["success"]:
             output += f"\n[EXIT CODE] {result['exit_code']}"
-        return self._sanitize(output) if output else "(no output)"
+        return _sanitize_str(output) if output else "(no output)"
 
 
 # ── Skill 框架 ──
@@ -426,7 +435,7 @@ def _make_skill_tool(
                 output += f"\n[STDERR] {result['stderr']}"
             if not result["success"]:
                 output += f"\n[EXIT CODE] {result['exit_code']}"
-            return output or "(no output)"
+            return _sanitize_str(output) if output else "(no output)"
 
     tool = SkillTool()
     tool.description = description
@@ -655,7 +664,7 @@ def main():
         user_request = sys.argv[1]
         print(f"\n[Run] \"{user_request}\"")
         print("-" * 60)
-        result = agent.invoke({"messages": [HumanMessage(content=user_request)]})
+        result = agent.invoke({"messages": [HumanMessage(content=_sanitize_str(user_request))]})
         print("-" * 60)
         print(f"\n[Result] {result['messages'][-1].content}")
     else:
@@ -681,14 +690,14 @@ def main():
             if user_input == "ls":
                 user_input = "列出工作区的所有文件"
 
-            messages.append(HumanMessage(content=user_input))
+            messages.append(HumanMessage(content=_sanitize_str(user_input)))
             print("-" * 60)
-            result = agent.invoke({"messages": messages})
+            result = agent.invoke({"messages": _sanitize_messages(messages)})
             reply = result["messages"][-1].content
             print("-" * 60)
             print(f"\n{reply}")
             # 保留完整对话历史（保留原始消息对象，不可转元组，否则 ToolMessage 丢失 tool_call_id）
-            messages = list(result["messages"])
+            messages = _sanitize_messages(list(result["messages"]))
 
     # 清理
     client.runtime.shutdown()
